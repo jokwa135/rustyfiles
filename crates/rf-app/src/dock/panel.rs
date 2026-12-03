@@ -991,13 +991,27 @@ pub fn only_panels_left(cx: &App) -> bool {
     crate::shell::cover::only_these_left(&open, &mine, &crate::shell::cover::window_ids(cx))
 }
 
+/// Updates the component theme's input font to match the configured Start menu font (falling back to the app font, then system).
+pub(super) fn sync_input_font(cx: &mut App) {
+    use gpui_kit::component::theme::Theme;
+    if !cx.has_global::<Theme>() {
+        return;
+    }
+    let font = cx.try_global::<crate::settings::Settings>().and_then(crate::settings::effective_start_font);
+    if let Some(f) = font {
+        Theme::update(cx, |t| t.font_family = f.into());
+    } else if std::path::Path::new(r"C:\Windows\Fonts\SegUIVar.ttf").exists() {
+        Theme::update(cx, |t| t.font_family = "Segoe UI Variable Text".into());
+    } else {
+        Theme::update(cx, |t| t.font_family = "Segoe UI".into());
+    }
+}
+
 /// The component theme (the text field's colours) follows the panel's tone, not the app's theme setting: the dock process has no
 /// other component to disagree.
 fn apply_input_theme(dark: bool, cx: &mut App) {
     use gpui_kit::component::theme::{Theme, ThemeMode};
     Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
     Theme::update(cx, |t| t.background = gpui_kit::transparent_black());
-    if std::path::Path::new(r"C:\Windows\Fonts\SegUIVar.ttf").exists() {
-        Theme::update(cx, |t| t.font_family = "Segoe UI Variable Text".into());
-    }
+    sync_input_font(cx);
 }

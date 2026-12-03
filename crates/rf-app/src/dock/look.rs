@@ -146,13 +146,25 @@ pub fn set_plain(on: bool) {
     PLAIN.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+static OPACITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(50);
+
+pub fn opacity() -> u8 {
+    OPACITY.load(std::sync::atomic::Ordering::Relaxed).min(100)
+}
+
+pub fn set_opacity(v: u8) {
+    OPACITY.store(v.min(100), std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The island's own fill, painted only while the glass is not running (starting, failed): dark 0x1C1C1E at 72 %, light 0xF5F5F7 at
 /// 78 %, so the dock is never invisible.
 pub fn fallback_fill(dark: bool) -> Tint {
-    // (when glass is turned off via `RUSTYFILES_NO_BACKDROP` or the "solid background" switch this fill is the island's look for good,
-    // so make it opaque)
-    let plain = !crate::settings::glass_available() || plain();
-    if dark { Tint::new(0x1C1C1E, if plain { 1.0 } else { 0.72 }) } else { Tint::new(0xF5F5F7, if plain { 1.0 } else { 0.78 }) }
+    let rgb = if dark { 0x1C1C1E } else { 0xF5F5F7 };
+    if plain() {
+        return Tint::new(rgb, f32::from(opacity()) / 100.0);
+    }
+    let alpha = if !crate::settings::glass_available() { 1.0 } else if dark { 0.72 } else { 0.78 };
+    Tint::new(rgb, alpha)
 }
 
 pub fn text(dark: bool) -> Tint {

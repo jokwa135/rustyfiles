@@ -19,7 +19,7 @@ use gpui_kit::*;
 use crate::dock::{parts, parts_status};
 use crate::dock::size_pref::DockSizePref;
 use crate::settings::{self, DockAppsWhere, DockMagnify, Settings};
-use crate::settings_view::{button, card_body, dropdown, section, shell, sw, switch};
+use crate::settings_view::{SliderSpec, button, card_body, dropdown, font_dropdown, hg_focus, section, shell, slider_dragged, slider_for, sw, switch};
 use crate::t;
 use crate::theme::Palette;
 
@@ -90,6 +90,12 @@ pub(crate) enum Control {
     Apps(fn(&Settings) -> &str, fn(&mut Settings, String)),
     /// A number from a short list (a dropdown): the islands' corner radius, the previews' size (issue 463).
     Pick(fn(&Settings) -> u8, fn(&mut Settings, u8), fn() -> Vec<(u8, String)>),
+    /// Opacity slider (0..=100%): built by `opacity_slider`, with setter wired here for tests.
+    Opacity(fn(&Settings) -> u8, #[cfg_attr(not(test), allow(dead_code))] fn(&mut Settings, u8)),
+    /// Custom image path for the dock's Start button (Browse + Reset).
+    StartIcon(fn(&Settings) -> &str, fn(&mut Settings, String)),
+    /// Installed font family dropdown (`None` = follow the app's font).
+    Font(fn(&Settings) -> Option<&str>, fn(&mut Settings, Option<String>)),
 }
 
 /// How an entry is drawn with the current settings.
@@ -231,9 +237,19 @@ pub(crate) fn entries() -> Vec<Entry> {
             General,
             dock,
             L::Square,
-            t!("Düz arka plan"),
-            Some(t!("Adalar cam yerine düz, opak bir zeminle çizilir: hareketli bir duvar kâğıdında ya da pencerelerin önünde simgeler daha kolay seçilir.")),
-            Control::Switch(|s| s.dock_opaque, |s, v| s.dock_opaque = v),
+            t!("Dock camı"),
+            Some(t!("Dock adalarında HyperGlass cam efektini açar ya da kapatır. Kapalıyken Dock, saydamlık kaydırıcısıyla ayarlanan düz bir zemin kullanır.")),
+            Control::Switch(|s| !s.dock_opaque, |s, v| s.dock_opaque = !v),
+        ),
+        e(
+            "dock-opacity",
+            "dock_opacity",
+            General,
+            dock,
+            L::Sparkles,
+            t!("Dock saydamlığı"),
+            Some(t!("Dock adalarının yoğunluğunu ayarlar (%0 tamamen şeffaf, %100 tam yoğun). Hem cam açıkken hem kapalıyken çalışır.")),
+            Control::Opacity(|s| s.dock_opacity.min(100), |s, v| s.dock_opacity = v.min(100)),
         ),
         e(
             "dock-adaptive-tone",
@@ -396,6 +412,26 @@ pub(crate) fn entries() -> Vec<Entry> {
             t!("rustyfiles Başlat menüsünü kullan"),
             Some(t!("Dock'taki logo ve arama alanı Windows'un Başlat menüsü yerine rustyfiles'ın kendi panelini açar. Kapalıyken Windows'un Başlat menüsü ve hızlı arama açılır.")),
             Control::Switch(|s| s.dock_own_start, |s, v| s.dock_own_start = v),
+        ),
+        e(
+            "dock-start-icon",
+            "dock_start_icon",
+            Left,
+            dock,
+            L::Image,
+            t!("Başlat düğmesi simgesi"),
+            Some(t!("Dock'taki Başlat düğmesi için özel bir resim seçin (PNG, SVG, ICO, JPG, WebP). Varsayılan 4 kareli logoya dönmek için sıfırlayın.")),
+            Control::StartIcon(|s| s.dock_start_icon.as_str(), |s, v| s.dock_start_icon = v),
+        ),
+        e(
+            "dock-start-font",
+            "dock_start_font",
+            Left,
+            dock,
+            L::Type,
+            t!("Başlat menüsü yazı tipi"),
+            Some(t!("Başlat panelindeki metinlerin yazı tipi. Varsayılan olarak uygulamanın kendi yazı tipini izler.")),
+            Control::Font(|s| s.dock_start_font.as_deref(), |s, v| s.dock_start_font = v),
         ),
         e(
             "dock-start-recommended",
@@ -564,13 +600,46 @@ pub(crate) fn city_line(city: &str) -> String {
 /// The page: the intro, then the sections. A control that needs the dock is drawn dimmed and inert, with a line that says why;
 /// it is never left out, so it is found by the search and the user sees where it is. `size_slider` is the size row's slider, built by
 /// the caller (it needs the app's focus handles); without one the row shows the value.
-pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>) -> Vec<AnyElement> {
+pub(crate) fn opacity_slider(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
+    const DOCK_OPACITY_SLIDER_ID: usize = 7;
+    let val = s.dock_opacity.min(100);
+    let spec = SliderSpec {
+        id: DOCK_OPACITY_SLIDER_ID,
+        max: 100,
+        big: 10,
+        get: std::rc::Rc::new(|cx| cx.global::<Settings>().dock_opacity.min(100)),
+        apply: std::rc::Rc::new(|v, cx| {
+            let v = v.min(100);
+            if cx.global::<Settings>().dock_opacity != v {
+                settings::update_live(cx, |s| s.dock_opacity = v);
+            }
+        }),
+        release: None,
+    };
+    let slider = slider_for(spec, p, val, hg_focus(cx, DOCK_OPACITY_SLIDER_ID), slider_dragged(cx, DOCK_OPACITY_SLIDER_ID));
+    h_flex()
+        .gap_3()
+        .items_center()
+        .child(slider)
+        .child(div().w(px(44.)).flex_shrink_0().text_right().text_sm().text_color(p.text_secondary).child(format!("{val}%")))
+        .child(button("dock-opacity-reset", p, t!("Sıfırla"), |_, cx| settings::update(cx, |s| s.dock_opacity = 50)))
+        .into_any_element()
+}
+
+pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, opacity_slider: Option<AnyElement>) -> Vec<AnyElement> {
     let mut out: Vec<AnyElement> = vec![div().pb_1().text_sm().text_color(p.text_secondary).child(intro()).into_any_element()];
     let mut size_slider = size_slider;
+    let mut opacity_slider = opacity_slider;
     for (sec, rows) in grouped(&entries()) {
         out.push(section(p, sec.title()));
         for e in rows {
-            let slider = if matches!(e.control, Control::Size(..)) { size_slider.take() } else { None };
+            let slider = if matches!(e.control, Control::Size(..)) {
+                size_slider.take()
+            } else if matches!(e.control, Control::Opacity(..)) {
+                opacity_slider.take()
+            } else {
+                None
+            };
             out.push(row(p, s, &e, slider));
             // the parts the file holds off, in one line with its button, right under the one switch
             if e.field == "dock_enabled" {
@@ -603,13 +672,22 @@ fn row(p: &Palette, s: &Settings, e: &Entry, slider: Option<AnyElement>) -> AnyE
     let desc: Option<String> = match e.control {
         Control::City(get, _) => Some(city_line(get(s))),
         Control::Apps(get, _) => Some(get(s).trim().to_string()).filter(|v| !v.is_empty()),
+        Control::StartIcon(get, _) => {
+            let p = get(s).trim();
+            if p.is_empty() {
+                e.desc.map(str::to_string)
+            } else {
+                let name = std::path::Path::new(p).file_name().and_then(|n| n.to_str()).unwrap_or(p);
+                Some(format!("{name} ({p})"))
+            }
+        }
         _ => e.desc.map(str::to_string),
     };
-    let is_size = matches!(e.control, Control::Size(..));
+    let is_slider = matches!(e.control, Control::Size(..) | Control::Opacity(..));
     let control = match slider {
-        Some(slider) if is_size && state != RowState::Inert => slider,
-        // (the size row without its slider, as in a test, shows the value)
-        _ if state == RowState::Inert || is_size => inert_control(p, s, e),
+        Some(slider) if is_slider && state != RowState::Inert => slider,
+        // (the slider without its widget, as in a test, shows the value)
+        _ if state == RowState::Inert || is_slider => inert_control(p, s, e),
         _ => live_control(p, s, e),
     };
     // (the card notes its title and description for the Settings search, usable or not)
@@ -679,7 +757,7 @@ fn live_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
     match e.control {
         Control::Switch(get, set) => sw(e.id, p, get(s), set),
         // (the slider is built by `dock::size_slider` and handed to `page`; with none the row shows the value)
-        Control::Size(..) => inert_control(p, s, e),
+        Control::Size(..) | Control::Opacity(..) => inert_control(p, s, e),
         Control::Magnify(get, set) => dropdown(e.id, p, get(s), magnify_choices(), set),
         Control::Pick(get, set, choices) => dropdown(e.id, p, get(s), choices(), set),
         Control::AppsWhere(get, set) => dropdown(e.id, p, get(s), apps_where_choices(), set),
@@ -696,7 +774,33 @@ fn live_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
         ),
         // (the window is titled with the row's own title, which holds the example: the list needs no text of its own)
         Control::Apps(get, set) => text_editor(e.id, p, get(s), set, "dock-ignored-apps-clear", e.title, None, "chrome.exe, Spotify".to_string()),
+        Control::StartIcon(get, set) => {
+            let has = !get(s).trim().is_empty();
+            h_flex()
+                .gap_2()
+                .child(button(e.id, p, t!("Gözat"), move |_, cx| pick_start_icon(cx, set)))
+                .children(has.then(|| button("dock-start-icon-reset", p, t!("Sıfırla"), move |_, cx| settings::update(cx, |s| set(s, String::new())))))
+                .into_any_element()
+        }
+        Control::Font(get, set) => font_dropdown(e.id, p, get(s).map(str::to_string), t!("Uygulama yazı tipini izle"), set),
     }
+}
+
+fn pick_start_icon(cx: &mut App, set: fn(&mut Settings, String)) {
+    let (tx, rx) = futures::channel::oneshot::channel::<Option<std::path::PathBuf>>();
+    let title = t!("Başlat düğmesi simgesi").to_string();
+    let filter_label = t!("Simge dosyaları").to_string();
+    rf_win::sta::run(move |owner| {
+        use rf_win::dialogs::{Pick, pick};
+        let filters = [(filter_label.as_str(), "*.png;*.svg;*.ico;*.jpg;*.jpeg;*.webp;*.bmp;*.gif")];
+        let r = pick(owner, &title, Pick::File { filters: &filters });
+        let _ = tx.send(r);
+    });
+    cx.spawn(async move |cx| {
+        let Ok(Some(path)) = rx.await else { return };
+        let _ = cx.update(|cx| settings::update(cx, |s| set(s, path.display().to_string())));
+    })
+    .detach();
 }
 
 /// A text setting asked for in a window of its own: the button opens the window with the current text, "Kaydet" writes the text
@@ -759,11 +863,13 @@ fn inert_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
                 .into_any_element()
         }
         Control::Size(get, _) => label(get(s).percent_text(crate::i18n::is_tr())),
+        Control::Opacity(get, _) => label(format!("{}%", get(s))),
         Control::Magnify(get, _) => label(magnify_choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_default()),
         Control::Pick(get, _, choices) => label(choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_else(|| get(s).to_string())),
         Control::AppsWhere(get, _) => label(apps_where_choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_default()),
         Control::Search(get, _) => label(search_choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_default()),
-        Control::City(..) | Control::Apps(..) => v_flex().into_any_element(),
+        Control::City(..) | Control::Apps(..) | Control::StartIcon(..) => v_flex().into_any_element(),
+        Control::Font(get, _) => label(get(s).map(str::to_string).unwrap_or_else(|| t!("Uygulama yazı tipini izle").to_string())),
     }
 }
 
@@ -892,8 +998,8 @@ mod tests {
         assert_eq!(secs, Section::ALL.to_vec(), "an empty section would be a heading with nothing under it");
         // the sections hold what the page promises
         let ids = |sec: Section| g.iter().find(|(s, _)| *s == sec).map(|(_, v)| v.iter().map(|e| e.field).collect::<Vec<_>>()).unwrap();
-        assert_eq!(ids(Section::General), ["dock_enabled", "dock_reserve", "dock_position", "dock_size", "dock_side_tall", "dock_autohide", "dock_autohide_windows", "dock_opaque", "dock_adaptive_tone", "dock_performance", "dock_show_desktop", "dock_tray_compact", "dock_pins_left", "dock_labels", "dock_tray_two_rows", "dock_all_monitors", "dock_magnify", "dock_lively", "dock_lock_icons", "dock_corner_radius", "dock_preview_size", "dock_scroll_volume", "dock_start_grow"]);
-        assert_eq!(ids(Section::Left), ["dock_own_start", "dock_start_recommended", "dock_search", "dock_search_hypersearch", "dock_weather_city"]);
+        assert_eq!(ids(Section::General), ["dock_enabled", "dock_reserve", "dock_position", "dock_size", "dock_side_tall", "dock_autohide", "dock_autohide_windows", "dock_opaque", "dock_opacity", "dock_adaptive_tone", "dock_performance", "dock_show_desktop", "dock_tray_compact", "dock_pins_left", "dock_labels", "dock_tray_two_rows", "dock_all_monitors", "dock_magnify", "dock_lively", "dock_lock_icons", "dock_corner_radius", "dock_preview_size", "dock_scroll_volume", "dock_start_grow"]);
+        assert_eq!(ids(Section::Left), ["dock_own_start", "dock_start_icon", "dock_start_font", "dock_start_recommended", "dock_search", "dock_search_hypersearch", "dock_weather_city"]);
         assert_eq!(ids(Section::Middle), ["dock_hover_previews", "dock_app_menu", "dock_thin_when_maximized", "dock_apps_where", "dock_hide_places", "dock_running_divider", "dock_ignored_apps"]);
         assert_eq!(ids(Section::Right), ["dock_own_control_centre", "dock_own_calendar", "dock_own_notifications", "dock_clock_seconds"]);
     }
@@ -961,6 +1067,7 @@ mod tests {
         match e.control {
             Control::Switch(get, set) => set(s, !get(s)),
             Control::Size(get, set) => set(s, DockSizePref::at_position((get(s).position() + 1) % 16)),
+            Control::Opacity(get, set) => set(s, (get(s) + 10) % 101),
             Control::Magnify(get, set) => set(s, magnify_choices().into_iter().map(|(v, _)| v).find(|v| *v != get(s)).unwrap()),
             Control::Pick(get, set, choices) => set(s, choices().into_iter().map(|(v, _)| v).find(|v| *v != get(s)).unwrap()),
             Control::AppsWhere(get, set) => set(s, apps_where_choices().into_iter().map(|(v, _)| v).find(|v| *v != get(s)).unwrap()),
@@ -972,6 +1079,14 @@ mod tests {
             Control::Apps(get, set) => {
                 assert_ne!(get(s), "chrome.exe");
                 set(s, "chrome.exe".to_string());
+            }
+            Control::StartIcon(get, set) => {
+                assert_ne!(get(s), "custom.png");
+                set(s, "custom.png".to_string());
+            }
+            Control::Font(get, set) => {
+                assert_ne!(get(s), Some("Consolas"));
+                set(s, Some("Consolas".to_string()));
             }
         }
     }

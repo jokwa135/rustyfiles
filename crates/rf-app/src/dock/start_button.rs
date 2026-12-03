@@ -26,6 +26,10 @@
 //! [`StartButton::frames`] for each diagonal's size, spread and glow at the time of a frame. [`StartButton::moving`] says whether anything is
 //! still in motion: the island asks for frames only then, so a button at rest costs nothing.
 
+use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::SystemTime;
+
 use gpui_kit::*;
 use rf_win::dock::magnify::ease_in_out;
 
@@ -507,6 +511,109 @@ pub fn logo(frames: [Frame; DIAGONALS], k: f32, scale_factor: f32, light: f32) -
         );
     }
     div().relative().flex_none().size(logical(side as f32)).children(squares)
+}
+
+const MAX_START_ICON_BYTES: u64 = 16 * 1024 * 1024;
+
+type CachedStartIcon = (String, u32, Option<SystemTime>, Option<Arc<RenderImage>>);
+
+/// Loads and caches a custom Start button image (`PNG`, `SVG`, `ICO`, `JPG`, `WebP`, `BMP`, `GIF`) as a GPUI-ready BGRA [`RenderImage`].
+pub fn custom_icon(path: &str, px_size: u32) -> Option<Arc<RenderImage>> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let px_size = px_size.clamp(24, 256);
+    let file_path = Path::new(trimmed);
+    let meta = std::fs::metadata(file_path).ok()?;
+    if meta.len() > MAX_START_ICON_BYTES {
+        log::warn!("dock: start button icon too large: {}", file_path.display());
+        return None;
+    }
+    let mtime = meta.modified().ok();
+    static CACHE: OnceLock<Mutex<Option<CachedStartIcon>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock()
+        && let Some((cached_path, cached_px, cached_mtime, cached_img)) = guard.as_ref()
+        && cached_path == trimmed
+        && *cached_px == px_size
+        && *cached_mtime == mtime
+    {
+        return cached_img.clone();
+    }
+
+    let bytes = std::fs::read(file_path).ok()?;
+    let img = if file_path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
+        raster_start_svg(&bytes, px_size)
+    } else {
+        image::load_from_memory(&bytes).ok().map(|decoded| {
+            let mut buf = decoded.to_rgba8();
+            for p in buf.chunks_exact_mut(4) {
+                p.swap(0, 2);
+            }
+            Arc::new(RenderImage::new(vec![image::Frame::new(buf)]))
+        })
+    };
+
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((trimmed.to_string(), px_size, mtime, img.clone()));
+    }
+    img
+}
+
+fn raster_start_svg(svg: &[u8], px_size: u32) -> Option<Arc<RenderImage>> {
+    use resvg::{tiny_skia, usvg};
+    static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
+    let mut opt = usvg::Options::default();
+    opt.image_href_resolver = usvg::ImageHrefResolver {
+        resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
+        resolve_string: Box::new(|_, _| None),
+    };
+    opt.fontdb = FONTS
+        .get_or_init(|| {
+            let mut db = usvg::fontdb::Database::new();
+            db.load_system_fonts();
+            Arc::new(db)
+        })
+        .clone();
+    let tree = usvg::Tree::from_data(svg, &opt).ok()?;
+    let size = tree.size();
+    let scale = px_size as f32 / size.width().max(size.height()).max(1.0);
+    let tx = (px_size as f32 - size.width() * scale) * 0.5;
+    let ty = (px_size as f32 - size.height() * scale) * 0.5;
+    let mut pix = tiny_skia::Pixmap::new(px_size, px_size)?;
+    resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale).post_translate(tx, ty), &mut pix.as_mut());
+    // Premultiplied RGBA -> straight BGRA for GPUI.
+    let mut bytes = pix.take();
+    for pixel in bytes.chunks_exact_mut(4) {
+        let a = pixel[3] as u16;
+        if a == 0 {
+            pixel[0] = 0;
+            pixel[1] = 0;
+            pixel[2] = 0;
+        } else {
+            for c in &mut pixel[..3] {
+                *c = ((*c as u16 * 255 + a / 2) / a).min(255) as u8;
+            }
+            pixel.swap(0, 2);
+        }
+    }
+    let buf = image::RgbaImage::from_raw(px_size, px_size, bytes)?;
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
+}
+
+/// Renders a custom Start button image inside the full [`super::plan::LOGO`] slot, preserving hover/press scale animation.
+pub fn custom_logo(img: Arc<RenderImage>, frames: [Frame; DIAGONALS], k: f32, _scale_factor: f32) -> impl IntoElement {
+    let box_side = super::plan::LOGO * k;
+    let draw_side = (box_side * frames[0].scale.clamp(0.5, OVERSHOOT)).max(4.0);
+    div()
+        .relative()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_none()
+        .size(px(box_side))
+        .child(gpui_kit::img(img).size(px(draw_side)).object_fit(ObjectFit::Contain))
 }
 
 #[cfg(test)]
@@ -996,5 +1103,31 @@ mod tests {
         const { assert!(CORNER > 0.0 && CORNER < SQUARE / 4.0, "slightly rounded") };
         const { assert!(SPREAD_PRESSED < 0.0 && SPREAD_OVERSHOOT > 0.0) };
         const { assert!(PRESS_SCALE < 1.0 && 1.0 < HOVER_SCALE && HOVER_SCALE < OVERSHOOT, "the burst goes past the size under the pointer") };
+    }
+
+    #[test]
+    fn custom_icon_handles_empty_missing_svg_and_png() {
+        assert!(super::custom_icon("", 48).is_none());
+        assert!(super::custom_icon("   ", 48).is_none());
+        assert!(super::custom_icon("Z:\\nonexistent\\missing_start_icon.png", 48).is_none());
+
+        let dir = std::env::temp_dir().join("rf_start_icon_test");
+        let _ = std::fs::create_dir_all(&dir);
+
+        let svg_path = dir.join("test.svg");
+        std::fs::write(&svg_path, b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\"><rect width=\"24\" height=\"24\" fill=\"#ff0000\"/></svg>").unwrap();
+        let svg_img = super::custom_icon(&svg_path.display().to_string(), 48).expect("svg should decode");
+        assert_eq!(svg_img.size(0).width.0, 48);
+
+        let png_path = dir.join("test.png");
+        let mut rgba = image::RgbaImage::new(8, 8);
+        for p in rgba.pixels_mut() {
+            *p = image::Rgba([0, 128, 255, 255]);
+        }
+        rgba.save(&png_path).unwrap();
+        let png_img = super::custom_icon(&png_path.display().to_string(), 48).expect("png should decode");
+        assert_eq!(png_img.size(0).width.0, 8);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -103,6 +103,7 @@ struct WrapKey {
     name: String,
     width: u32,
     font: u32,
+    family: String,
 }
 
 /// How a tile is drawn.
@@ -124,6 +125,7 @@ struct Frame {
     shadow: bool,
     /// Font size of the labels in logical pixels.
     font: f32,
+    font_family: Option<String>,
     icon_px: u32,
 }
 
@@ -759,8 +761,13 @@ impl DesktopView {
 
     // ---------- text ----------
 
-    fn wrap_label(&mut self, name: &str, width: f32, font: f32, window: &Window) -> Lines {
-        let key = WrapKey { name: name.to_string(), width: (width * 4.0) as u32, font: (font * 4.0) as u32 };
+    fn wrap_label(&mut self, name: &str, width: f32, font: f32, font_family: Option<&str>, window: &Window) -> Lines {
+        let key = WrapKey {
+            name: name.to_string(),
+            width: (width * 4.0) as u32,
+            font: (font * 4.0) as u32,
+            family: font_family.unwrap_or_default().to_string(),
+        };
         if let Some(l) = self.wrap.get(&key) {
             return l.clone();
         }
@@ -768,7 +775,10 @@ impl DesktopView {
             self.wrap.clear();
         }
         let ts = window.text_system().clone();
-        let style_font = window.text_style().font();
+        let mut style_font = window.text_style().font();
+        if let Some(family) = font_family {
+            style_font.family = family.to_string().into();
+        }
         let measure = move |s: &str| -> f32 {
             if s.is_empty() {
                 return 0.0;
@@ -860,7 +870,7 @@ impl DesktopView {
         let renaming = self.renaming.as_ref().filter(|r| r.id == it.id).map(|r| r.input.clone());
         let name = self.shown_name(it, frame.show_ext);
         let text_w = self.map.len(tl.text_w() as f32);
-        let lines = if renaming.is_some() { None } else { Some(self.wrap_label(&name, text_w, frame.font, window)) };
+        let lines = if renaming.is_some() { None } else { Some(self.wrap_label(&name, text_w, frame.font, frame.font_family.as_deref(), window)) };
         let nlines = if renaming.is_some() { 2 } else { lines.as_ref().map_or(1, Lines::count) };
         self.line_counts.insert(it.id.clone(), nlines);
         let r = tl.rect(cell.left + shift.0, cell.top + shift.1, nlines);
@@ -1097,8 +1107,9 @@ impl Render for DesktopView {
 
         let settings = cx.global::<crate::settings::Settings>();
         let (show_ext, thumbs) = (settings.show_extensions, settings.show_thumbnails);
+        let font_family = crate::settings::effective_desktop_font(settings);
         let frame = match (self.tl, self.backend.as_ref()) {
-            (Some(tl), Some(b)) => Some(Frame { p, tl, show_ext, thumbs, shadow: b.label_shadow, font: self.map.len(tl.font as f32), icon_px: tl.icon }),
+            (Some(tl), Some(b)) => Some(Frame { p, tl, show_ext, thumbs, shadow: b.label_shadow, font: self.map.len(tl.font as f32), font_family: font_family.clone(), icon_px: tl.icon }),
             _ => None,
         };
 
@@ -1228,6 +1239,7 @@ impl Render for DesktopView {
             .flex()
             .flex_col()
             .text_color(p.text);
+        let root = if let Some(family) = font_family { root.font_family(family) } else { root };
         let root = self.bind_actions(root, cx).child(area);
         let root = if self.cover.is_some() { root } else { root.child(self.status(&p, scaled)) };
         // a dialog of ours that this window asked for (delete, open many, a rename's question or notice): the last child, over all.

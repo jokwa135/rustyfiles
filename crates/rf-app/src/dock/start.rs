@@ -1729,10 +1729,13 @@ impl Render for StartView {
         let ghost = self.render_ghost(pal, cx);
         let drag_listeners = self.drag_listeners(cx);
 
+        let font_family = cx.try_global::<crate::settings::Settings>().and_then(crate::settings::effective_start_font);
+
         div()
             .id("start-panel")
             .relative()
             .size_full()
+            .when_some(font_family, |d, f| d.font_family(f))
             .when(grown.is_none(), |d| d.bg(fill))
             .text_color(pal.text().hsla())
             .text_size(px(13.))

@@ -424,6 +424,13 @@ impl Render for LeftIsland {
         let me = cx.entity();
         let mon = self.mon;
         let vertical = super::host::vertical(cx);
+        let start_icon_path = cx.try_global::<crate::settings::Settings>().map(|s| s.dock_start_icon.clone()).unwrap_or_default();
+        let icon_px = ((plan::LOGO * k * scale_factor * start_button::OVERSHOOT).ceil() as u32).clamp(24, 256);
+        let logo_el = if let Some(img) = start_button::custom_icon(&start_icon_path, icon_px) {
+            start_button::custom_logo(img, frames, k, scale_factor).into_any_element()
+        } else {
+            start_button::logo(frames, k, scale_factor, pal.mix).into_any_element()
+        };
         let logo = div()
             .id("dock-logo")
             .relative()
@@ -432,7 +439,7 @@ impl Render for LeftIsland {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .child(start_button::logo(frames, k, scale_factor, pal.mix))
+            .child(logo_el)
             .child(canvas(|_, _, _| (), move |bounds, _, window, _| pointer_probe(me, bounds, window)).absolute().size_full())
             .on_mouse_down(MouseButton::Left, cx.listener(|me, _, _, cx| me.logo_press(cx)))
             // a right click: the button's own menu of system tools, in the Start panel (as Windows' Start button has one; ours only

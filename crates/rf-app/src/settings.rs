@@ -679,6 +679,10 @@ fn default_ext_glass_opacity() -> u8 {
     225
 }
 
+fn default_dock_opacity() -> u8 {
+    50
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -1211,6 +1215,11 @@ pub struct Settings {
     /// The dock's logo opens our own Start panel and its search field our own search (on). Off: the old behaviour, the logo sends the
     /// Windows key and the field opens the quick search window.
     pub dock_own_start: bool,
+    /// Custom image path for the dock's Start button (PNG, SVG, ICO, JPG, WebP, BMP, GIF). Empty: default 4-square animated logo.
+    pub dock_start_icon: String,
+    /// Font family for the rustyfiles Start menu; `None` follows the app's `font` setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dock_start_font: Option<String>,
     /// The dock's network and volume symbols open our own control centre (on). Off: the old behaviour, they send Win+A (Windows' quick
     /// settings).
     pub dock_own_control_centre: bool,
@@ -1238,6 +1247,9 @@ pub struct Settings {
     pub dock_autohide_windows: bool,
     /// The dock's islands on a solid fill instead of the glass (off; issue 113).
     pub dock_opaque: bool,
+    /// Opacity of the dock islands (0..=100%). Controls tint density with Dock glass on, and background alpha with Dock glass off.
+    #[serde(default = "default_dock_opacity")]
+    pub dock_opacity: u8,
     /// The glass's tone follows what is behind it (on): light glass with dark text over a bright page. Off: the theme alone decides,
     /// glass or not (issue 388: "the dark theme randomly resets to light" over a bright window).
     pub dock_adaptive_tone: bool,
@@ -1351,6 +1363,9 @@ pub struct Settings {
     /// A request, taken once: the next time rustyfiles' own desktop starts, it takes the icon positions of Windows' desktop again (as the
     /// first start does) and clears this. Off by itself afterwards.
     pub desktop_copy_windows: bool,
+    /// Font family for the rustyfiles desktop labels and menus; `None` follows the app's `font` setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_font: Option<String>,
 
     // ---- Ferry (sending files to rustyfiles on the network's other devices; Settings -> "Ferry"; crates/rf-nearby and ferry.rs)
     /// Ferry runs in the main process (off by default: it listens on a network port, and Windows' firewall may ask about that).
@@ -1630,6 +1645,8 @@ impl Default for Settings {
             dock_weather_city: String::new(),
             dock_weather_location: false,
             dock_own_start: true,
+            dock_start_icon: String::new(),
+            dock_start_font: None,
             dock_own_control_centre: true,
             dock_cc_hidden: Vec::new(),
             dock_own_calendar: true,
@@ -1640,6 +1657,7 @@ impl Default for Settings {
             dock_autohide: false,
             dock_autohide_windows: false,
             dock_opaque: false,
+            dock_opacity: default_dock_opacity(),
             dock_adaptive_tone: true,
             dock_performance: false,
             dock_show_desktop: false,
@@ -1685,6 +1703,7 @@ impl Default for Settings {
             desktop_show_icons: Default::default(),
             desktop_corner_radius: 0,
             desktop_copy_windows: false,
+            desktop_font: None,
             ferry_enabled: false,
             ferry_visibility: FerryVisibility::Trusted,
             ferry_name: String::new(),
@@ -2195,7 +2214,7 @@ impl Settings {
         let tint_abgr = if is_dark { 0x99_18_18_18 } else { 0x99_F0_F0_F0 };
         rf_win::ext_glass::set_config(rf_win::ext_glass::ExtGlassConfig {
             mode: self.external_glass_mode,
-            opacity: self.external_glass_opacity.clamp(120, 255),
+            opacity: self.external_glass_opacity.clamp(77, 255),
             tint_abgr,
             exclude_exes: self.external_glass_exclude.clone(),
         });
@@ -2224,6 +2243,9 @@ impl Settings {
         // HyperGlass: the engine redraws every glass window once when the look changes, and does nothing for the same look again
         HG_SURFACE.store(self.hg_surface.min(100), Ordering::Relaxed);
         rf_win::glass::set_look(self.hyperglass_look());
+        if crate::background::DOCK_PROCESS.load(Ordering::Relaxed) {
+            rf_win::glass::set_tint_opacity_override(Some(f32::from(self.dock_opacity.min(100)) / 100.0));
+        }
         rf_win::glass::set_freeze_when_behind(self.hg_freeze_behind);
         gpui_windows::SMOOTH_SCROLL.store(self.smooth_scroll, Ordering::Relaxed);
         WINDOWS_FILE_EXPLORER_THEME.store(self.windows_file_explorer_theme, Ordering::Relaxed);
@@ -2319,6 +2341,20 @@ pub fn apply_component_theme(cx: &mut App) {
     } else if std::path::Path::new(r"C:\Windows\Fonts\SegUIVar.ttf").exists() {
         Theme::update(cx, |t| t.font_family = "Segoe UI Variable Text".into());
     }
+}
+
+fn non_empty_font(f: Option<&str>) -> Option<String> {
+    f.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+/// Effective font family for the rustyfiles desktop: `desktop_font` if set, otherwise the app's `font`.
+pub fn effective_desktop_font(s: &Settings) -> Option<String> {
+    non_empty_font(s.desktop_font.as_deref()).or_else(|| non_empty_font(s.font.as_deref()))
+}
+
+/// Effective font family for the rustyfiles Start menu: `dock_start_font` if set, otherwise the app's `font`.
+pub fn effective_start_font(s: &Settings) -> Option<String> {
+    non_empty_font(s.dock_start_font.as_deref()).or_else(|| non_empty_font(s.font.as_deref()))
 }
 
 /// Rasterize the common pack icons before the next paint. A new pack (or a new light/dark variant)

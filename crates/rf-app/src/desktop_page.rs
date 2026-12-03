@@ -19,7 +19,7 @@ use rf_core::desktop::virtuals::{IconChoice, VirtualKind};
 
 use crate::dock::parts::{self, Part};
 use crate::settings::Settings;
-use crate::settings_view::{card_body, dropdown, section, shell};
+use crate::settings_view::{card_body, dropdown, font_dropdown, section, shell};
 use crate::t;
 use crate::theme::Palette;
 
@@ -50,6 +50,8 @@ pub(crate) enum Control {
     Radius(fn(&Settings) -> u8, fn(&mut Settings, u8)),
     /// On or off.
     Switch(fn(&Settings) -> bool, fn(&mut Settings, bool)),
+    /// Installed font family (`None` = follow the app's font).
+    Font(fn(&Settings) -> Option<&str>, fn(&mut Settings, Option<String>)),
 }
 
 /// The radii the wallpaper's corners can have (0: square).
@@ -158,6 +160,16 @@ pub(crate) fn entries() -> Vec<Entry> {
             Control::Switch(|s| s.desktop_copy_windows, |s, v| s.desktop_copy_windows = v),
         ),
         e(
+            "desktop-font",
+            "desktop_font",
+            General,
+            L::Type,
+            t!("Masaüstü yazı tipi"),
+            t!("Masaüstü simge adlarının ve menülerinin yazı tipi. Varsayılan olarak uygulamanın kendi yazı tipini izler."),
+            None,
+            Control::Font(|s| s.desktop_font.as_deref(), |s, v| s.desktop_font = v),
+        ),
+        e(
             "desktop-icon-this-pc",
             "desktop_icon_this_pc",
             Icons,
@@ -239,6 +251,7 @@ fn row(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
         Control::Choice(get, set) => dropdown(e.id, p, get(s), choice_labels(), set),
         Control::Radius(get, set) => dropdown(e.id, p, get(s), radius_labels(), set),
         Control::Switch(get, set) => crate::settings_view::sw(e.id, p, get(s), set),
+        Control::Font(get, set) => font_dropdown(e.id, p, get(s).map(str::to_string), t!("Uygulama yazı tipini izle"), set),
     };
     // (the card notes its title and description for the Settings search)
     shell(p).child(card_body(p, e.icon, e.title.into(), Some(e.desc.into()), Some(control))).into_any_element()
@@ -308,7 +321,7 @@ mod tests {
         let g = grouped(&entries());
         assert_eq!(g.iter().map(|(s, _)| *s).collect::<Vec<_>>(), Section::ALL.to_vec());
         let fields = |sec: Section| g.iter().find(|(s, _)| *s == sec).map(|(_, v)| v.iter().map(|e| e.field).collect::<Vec<_>>()).unwrap();
-        assert_eq!(fields(Section::General), ["shell_desktop_cover", "desktop_show_icons", "desktop_corner_radius", "desktop_copy_windows"]);
+        assert_eq!(fields(Section::General), ["shell_desktop_cover", "desktop_show_icons", "desktop_corner_radius", "desktop_copy_windows", "desktop_font"]);
         assert_eq!(
             fields(Section::Icons),
             ["desktop_icon_this_pc", "desktop_icon_user_files", "desktop_icon_network", "desktop_icon_recycle_bin", "desktop_icon_control_panel"]
@@ -349,6 +362,7 @@ mod tests {
                     let now = get(&s);
                     set(&mut s, !now)
                 }
+                Control::Font(_, set) => set(&mut s, Some("Consolas".into())),
             }
             let after = serde_json::to_value(&s).unwrap();
             let after = after.as_object().unwrap();
@@ -368,6 +382,7 @@ mod tests {
                 Control::Choice(get, _) => assert_eq!(get(&d), IconChoice::Follow, "{}", e.field),
                 Control::Radius(get, _) => assert_eq!(get(&d), 0, "{}: square corners until asked", e.field),
                 Control::Switch(get, _) => assert!(!get(&d), "{}: our desktop comes with the dock until somebody says otherwise", e.field),
+                Control::Font(get, _) => assert_eq!(get(&d), None, "{}: follows app font until asked", e.field),
             }
         }
         assert!(crate::shell::desktop::choices::from_settings(&d).is_default());

@@ -791,7 +791,15 @@ impl Render for LevelView {
             let fill = self.glass.as_ref().map(|g| glass_watch::panel_fill(p.dark, g.fallback())).or_else(|| theme::popup_fill(&p));
             div().size_full().when_some(fill, |d, f| d.bg(f))
         };
+        let font_family = cx.try_global::<crate::settings::Settings>().and_then(|s| {
+            if crate::background::side_process() {
+                crate::settings::effective_desktop_font(s)
+            } else {
+                s.font.clone()
+            }
+        });
         surface
+            .when_some(font_family, |d, f| d.font_family(f))
             .track_focus(&self.focus)
             .text_color(p.text)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {

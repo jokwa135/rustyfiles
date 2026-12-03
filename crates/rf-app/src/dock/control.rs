@@ -173,6 +173,15 @@ pub struct Keys {
     pub corner_radius: u8,
     /// The previews' size: read when a preview opens.
     pub preview_size: u8,
+    /// Custom Start button icon path: the dock reloads when it changes.
+    pub start_icon: String,
+    /// Fonts for the app, desktop, and Start menu (the dock reloads immediately when any changes).
+    pub font: Option<String>,
+    pub desktop_font: Option<String>,
+    pub start_font: Option<String>,
+    /// Solid background override and dock opacity (the dock reloads when either changes).
+    pub opaque: bool,
+    pub opacity: u8,
 }
 
 impl Keys {
@@ -186,6 +195,12 @@ impl Keys {
             magnify: s.dock_magnify,
             animations: s.animations,
             own_start: s.dock_own_start,
+            start_icon: s.dock_start_icon.clone(),
+            font: s.font.clone(),
+            desktop_font: s.desktop_font.clone(),
+            start_font: s.dock_start_font.clone(),
+            opaque: s.dock_opaque,
+            opacity: s.dock_opacity.min(100),
             own_control_centre: s.dock_own_control_centre,
             own_calendar: s.dock_own_calendar,
             own_notifications: s.dock_own_notifications,
@@ -389,7 +404,7 @@ mod tests {
     }
 
     fn keys(reserve: bool, city: &str) -> Keys {
-        Keys { reserve, position: crate::settings::DockPosition::Bottom, city: city.into(), weather_location: false, look: [52, 50, 67, 62], magnify: crate::settings::DockMagnify::Full, animations: crate::settings::AnimPref::System, own_start: true, own_control_centre: true, own_calendar: true, own_notifications: true, status: Default::default(), side_tall: false, tray_compact: false, tray_two_rows: false, show_desktop: false, clock_seconds: false, labels: false, pins_left: false, hover_previews: true, app_menu: true, thin_when_maximized: true, start_recommended: true, start_grow: true, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, middle_shape: (false, false, String::new()), shell: [false; 5], corner_radius: 24, preview_size: 100 }
+        Keys { reserve, position: crate::settings::DockPosition::Bottom, city: city.into(), weather_location: false, look: [52, 50, 67, 62], magnify: crate::settings::DockMagnify::Full, animations: crate::settings::AnimPref::System, own_start: true, own_control_centre: true, own_calendar: true, own_notifications: true, status: Default::default(), side_tall: false, tray_compact: false, tray_two_rows: false, show_desktop: false, clock_seconds: false, labels: false, pins_left: false, hover_previews: true, app_menu: true, thin_when_maximized: true, start_recommended: true, start_grow: true, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, middle_shape: (false, false, String::new()), shell: [false; 5], corner_radius: 24, preview_size: 100, start_icon: String::new(), font: None, desktop_font: None, start_font: None, opaque: false, opacity: 50 }
     }
 
     #[test]
@@ -418,6 +433,9 @@ mod tests {
             Settings { dock_magnify: crate::settings::DockMagnify::Off, ..base.clone() },
             Settings { animations: crate::settings::AnimPref::Off, ..base.clone() },
             Settings { dock_own_start: false, ..base.clone() },
+            Settings { dock_start_icon: "custom.png".into(), ..base.clone() },
+            Settings { dock_opaque: true, ..base.clone() },
+            Settings { dock_opacity: 25, ..base.clone() },
             Settings { dock_own_control_centre: false, ..base.clone() },
             Settings { dock_own_calendar: false, ..base.clone() },
             Settings { dock_own_notifications: false, ..base.clone() },

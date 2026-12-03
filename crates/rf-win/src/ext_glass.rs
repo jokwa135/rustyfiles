@@ -237,7 +237,7 @@ fn collect_eligible_windows(cfg: &ExtGlassConfig) -> Vec<HWND> {
             return BOOL(1);
         }
         let exe = pid_exe_name(pid);
-        if !exe.is_empty() && should_skip_exe(&exe, &ctx.cfg.exclude_exes) {
+        if exe.is_empty() || should_skip_exe(&exe, &ctx.cfg.exclude_exes) {
             return BOOL(1);
         }
         if let Some(mon) = monitor_rect(hwnd)

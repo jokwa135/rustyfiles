@@ -215,12 +215,13 @@ fn build_page(page: Page, p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyEle
         Page::Appearance => appearance(p, s, cx),
         Page::Dock => {
             let size = crate::dock::size_slider::control(p, s, cx);
+            let opacity = crate::dock_page::opacity_slider(p, s, cx);
             // a part of the dock that could not start tells the page so (a look in the background; not while the search builds pages)
             if !collecting() {
                 crate::dock::parts_status::poll(cx);
             }
             // (the weather-from-position card is part of the page, directly under the weather city's row: `dock_page::page`)
-            crate::dock_page::page(p, s, Some(size))
+            crate::dock_page::page(p, s, Some(size), Some(opacity))
         }
         Page::Desktop => crate::desktop_page::page(p, s),
         Page::Layout => layout(p, s, cx),
@@ -319,6 +320,31 @@ pub(crate) fn dropdown<T: Copy + PartialEq + 'static>(id: &'static str, p: &Pale
             let v = *v;
             Choice::new(l.clone(), v == current, move |_, cx| settings::update(cx, |s| set(s, v)))
         }).collect()
+    })
+}
+
+/// Reusable installed-font picker dropdown with a leading default choice (`None`).
+pub(crate) fn font_dropdown(
+    id: &'static str,
+    p: &Palette,
+    current: Option<String>,
+    default_label: &'static str,
+    set: fn(&mut Settings, Option<String>),
+) -> AnyElement {
+    let cur = current.unwrap_or_default();
+    let label = if cur.is_empty() { default_label.to_string() } else { cur.clone() };
+    select_box(id, p, label, move |cx| {
+        std::iter::once(String::new())
+            .chain(font_choices(cx))
+            .map(|f| {
+                let item_label = if f.is_empty() { default_label.to_string() } else { f.clone() };
+                let sel = f == cur;
+                Choice::new(item_label, sel, move |_, cx| {
+                    let name = if f.is_empty() { None } else { Some(f.clone()) };
+                    settings::update(cx, |s| set(s, name))
+                })
+            })
+            .collect()
     })
 }
 
@@ -1962,7 +1988,7 @@ fn hyperglass_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
-fn windows_theme_card(p: &Palette, s: &Settings) -> AnyElement {
+fn windows_theme_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
     let themes = rf_win::sys_theme::list_windows_themes();
     let current_path = s.windows_theme_path.clone();
     let current_label: SharedString = themes
@@ -2128,26 +2154,32 @@ fn windows_theme_card(p: &Palette, s: &Settings) -> AnyElement {
         ],
         |s, v| s.external_glass_mode = v,
     );
-    let opacity_row = h_flex().flex_wrap().gap_2().items_center().justify_end().children(
-        [(204u8, "80%"), (217, "85%"), (225, "88%"), (235, "92%"), (255, "100%")].into_iter().map(|(val, label)| {
-            let on = s.external_glass_opacity == val;
-            div()
-                .id(("ext-glass-op", val as usize))
-                .h(px(28.))
-                .px_3()
-                .flex()
-                .items_center()
-                .rounded(theme::RADIUS_SM)
-                .border_1()
-                .border_color(if on { p.accent } else { p.border })
-                .bg(p.hover)
-                .text_sm()
-                .cursor_pointer()
-                .hover(|d| d.bg(p.pressed))
-                .child(label)
-                .on_click(move |_, _, cx| settings::update(cx, move |s| s.external_glass_opacity = val))
+    let ext_pct = ((f32::from(s.external_glass_opacity) / 255.0) * 100.0).round().clamp(30.0, 100.0) as u8;
+    let ext_pos = ext_pct.saturating_sub(30);
+    let ext_spec = SliderSpec {
+        id: 6,
+        max: 70,
+        big: 10,
+        get: std::rc::Rc::new(|cx| {
+            let a = cx.global::<Settings>().external_glass_opacity;
+            (((f32::from(a) / 255.0) * 100.0).round().clamp(30.0, 100.0) as u8).saturating_sub(30)
         }),
-    );
+        apply: std::rc::Rc::new(|pos, cx| {
+            let pct = 30 + pos.min(70);
+            let alpha = ((f32::from(pct) / 100.0) * 255.0).round().clamp(77.0, 255.0) as u8;
+            if cx.global::<Settings>().external_glass_opacity != alpha {
+                settings::update_live(cx, |s| s.external_glass_opacity = alpha);
+            }
+        }),
+        release: None,
+    };
+    let ext_slider = slider_for(ext_spec, p, ext_pos, hg_focus(cx, 6), slider_dragged(cx, 6));
+    let opacity_row = h_flex()
+        .gap_3()
+        .items_center()
+        .child(ext_slider)
+        .child(div().w(px(44.)).flex_shrink_0().text_right().text_sm().text_color(p.text_secondary).child(format!("{ext_pct}%")))
+        .child(button("ext-glass-op-reset", p, t!("Sıfırla"), |_, cx| settings::update(cx, |s| s.external_glass_opacity = 225)));
     let mut box_el = shell(p)
         .child(card_body(
             p,
@@ -2281,7 +2313,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             ),
         )),
         (AppearanceGroup::Theme, accent_card(p, s)),
-        (AppearanceGroup::Theme, windows_theme_card(p, s)),
+        (AppearanceGroup::Theme, windows_theme_card(p, s, cx)),
         (AppearanceGroup::Tabs, card(
             p,
             L::AppWindow,
@@ -5347,7 +5379,7 @@ mod search_tests {
     fn noted_on_the_dock_page(s: &Settings, p: &Palette) -> Vec<Found> {
         COLLECT.with(|c| *c.borrow_mut() = Some(Vec::new()));
         COLLECT_AT.with(|a| a.set((Page::Dock, None)));
-        let _ = crate::dock_page::page(p, s, None);
+        let _ = crate::dock_page::page(p, s, None, None);
         COLLECT.with(|c| c.borrow_mut().take()).unwrap_or_default()
     }
 
