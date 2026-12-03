@@ -1518,7 +1518,7 @@ fn accent_card(p: &Palette, s: &Settings) -> AnyElement {
             .hover(|d| d.bg(p.pressed))
             .child(label)
     };
-    let mut row = h_flex().flex_wrap().gap_2().items_center().justify_end().child(chip("accent-windows", t!("Windows'un rengi"), current.is_none(), p).on_click(|_, _, cx| settings::update(cx, |s| s.accent_color.clear())));
+    let mut row = h_flex().flex_wrap().gap_2().items_center().justify_end().child(chip("accent-windows", t!("Windows'un rengi"), current.is_none(), p).on_click(|_, _, cx| settings::update(cx, |s| { s.accent_color.clear(); settings::sync_windows_appearance(s); })));
     // the swatches as one block: on a narrow window they go down a line together, not one by one (Discord, 2026-12-01: "the accent
     // colour row wraps too much")
     let mut swatches = h_flex().flex_shrink_0().gap_2().items_center();
@@ -1533,7 +1533,7 @@ fn accent_card(p: &Palette, s: &Settings) -> AnyElement {
                 .border_2()
                 .border_color(if on { p.text } else { gpui_kit::transparent_black() })
                 .cursor_pointer()
-                .on_click(move |_, _, cx| settings::update(cx, move |s| s.accent_color = rf_win::accent::to_hex(c))),
+                .on_click(move |_, _, cx| settings::update(cx, move |s| { s.accent_color = rf_win::accent::to_hex(c); settings::sync_windows_appearance(s); })),
         );
     }
     row = row.child(swatches);
@@ -1547,7 +1547,7 @@ fn accent_card(p: &Palette, s: &Settings) -> AnyElement {
             vec![
                 crate::prompt::Button::new(t!("Kaydet"), crate::prompt::Kind::Primary, |text, _, cx| {
                     let color = accent_answer(&text.unwrap_or_default())?;
-                    settings::update(cx, move |s| s.accent_color = color);
+                    settings::update(cx, move |s| { s.accent_color = color; settings::sync_windows_appearance(s); });
                     Ok(())
                 }),
                 crate::prompt::Button::cancel(),
@@ -1962,6 +1962,270 @@ fn hyperglass_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
+fn windows_theme_card(p: &Palette, s: &Settings) -> AnyElement {
+    let themes = rf_win::sys_theme::list_windows_themes();
+    let current_path = s.windows_theme_path.clone();
+    let current_label: SharedString = themes
+        .iter()
+        .find(|t| t.path.to_string_lossy().eq_ignore_ascii_case(&current_path))
+        .map(|t| t.name.clone().into())
+        .unwrap_or_else(|| "Current (unchanged)".into());
+    let wp_mode = s.windows_theme_wallpaper;
+    let theme_picker = select_box("win-theme-style", p, current_label, move |_| {
+        let mut choices = vec![Choice::new("Current (unchanged)", current_path.is_empty(), |_, cx| {
+            settings::update(cx, |s| s.windows_theme_path.clear());
+        })];
+        for entry in rf_win::sys_theme::list_windows_themes() {
+            let path_str = entry.path.to_string_lossy().into_owned();
+            let selected = path_str.eq_ignore_ascii_case(&current_path);
+            let p_apply = entry.path.clone();
+            choices.push(Choice::new(entry.name, selected, move |window, cx| {
+                let p_str = p_apply.to_string_lossy().into_owned();
+                match wp_mode {
+                    settings::WindowsThemeWallpaper::Ask => {
+                        let p_keep = p_apply.clone();
+                        let s_keep = p_str.clone();
+                        let p_use = p_apply.clone();
+                        let s_use = p_str.clone();
+                        crate::prompt::show(
+                            "Windows theme wallpaper",
+                            Some("Apply this Windows theme while keeping your current wallpaper, or switch to the theme's wallpaper?".into()),
+                            None,
+                            vec![
+                                crate::prompt::Button::new("Keep current wallpaper", crate::prompt::Kind::Primary, move |_, _, cx| {
+                                    let val = s_keep.clone();
+                                    settings::update(cx, move |s| s.windows_theme_path = val);
+                                    settings::apply_windows_theme_async(p_keep.clone(), true);
+                                    Ok(())
+                                }),
+                                crate::prompt::Button::new("Use theme wallpaper", crate::prompt::Kind::Normal, move |_, _, cx| {
+                                    let val = s_use.clone();
+                                    settings::update(cx, move |s| s.windows_theme_path = val);
+                                    settings::apply_windows_theme_async(p_use.clone(), false);
+                                    Ok(())
+                                }),
+                                crate::prompt::Button::cancel(),
+                            ],
+                            window,
+                            cx,
+                        );
+                    }
+                    settings::WindowsThemeWallpaper::Keep => {
+                        settings::update(cx, move |s| s.windows_theme_path = p_str);
+                        settings::apply_windows_theme_async(p_apply.clone(), true);
+                    }
+                    settings::WindowsThemeWallpaper::Apply => {
+                        settings::update(cx, move |s| s.windows_theme_path = p_str);
+                        settings::apply_windows_theme_async(p_apply.clone(), false);
+                    }
+                }
+            }));
+        }
+        choices
+    });
+    let wp_dropdown = dropdown(
+        "win-theme-wp",
+        p,
+        s.windows_theme_wallpaper,
+        vec![
+            (settings::WindowsThemeWallpaper::Ask, "Ask each time".into()),
+            (settings::WindowsThemeWallpaper::Keep, "Keep current wallpaper".into()),
+            (settings::WindowsThemeWallpaper::Apply, "Use theme wallpaper".into()),
+        ],
+        |s, v| s.windows_theme_wallpaper = v,
+    );
+    let has_backup = settings::sys_theme_backup_path().is_some_and(|bp| bp.exists());
+    let preset_chip = |id: &'static str, label: &'static str, theme_pref: ThemePref, accent_hex: &'static str, ms_match: Option<&'static str>| {
+        let wp_mode = s.windows_theme_wallpaper;
+        div()
+            .id(id)
+            .h(px(28.))
+            .px_3()
+            .flex()
+            .items_center()
+            .rounded(theme::RADIUS_SM)
+            .border_1()
+            .border_color(p.border)
+            .bg(p.hover)
+            .text_sm()
+            .cursor_pointer()
+            .hover(|d| d.bg(p.pressed))
+            .child(label)
+            .on_click(move |_, window, cx| {
+                settings::update(cx, |s| {
+                    s.sync_windows_theme = true;
+                    s.sync_windows_titlebars = true;
+                    s.theme = theme_pref;
+                    s.accent_color = accent_hex.to_string();
+                    settings::sync_windows_appearance(s);
+                });
+                if let Some(needle) = ms_match
+                    && let Some(entry) = rf_win::sys_theme::list_windows_themes()
+                        .into_iter()
+                        .find(|e| e.name.to_ascii_lowercase().contains(needle))
+                {
+                    let p_apply = entry.path;
+                    let p_str = p_apply.to_string_lossy().into_owned();
+                    match wp_mode {
+                        settings::WindowsThemeWallpaper::Ask => {
+                            let p_keep = p_apply.clone();
+                            let s_keep = p_str.clone();
+                            let p_use = p_apply.clone();
+                            let s_use = p_str;
+                            crate::prompt::show(
+                                "Windows theme wallpaper",
+                                Some("Apply this Windows theme while keeping your current wallpaper, or switch to the theme's wallpaper?".into()),
+                                None,
+                                vec![
+                                    crate::prompt::Button::new("Keep current wallpaper", crate::prompt::Kind::Primary, move |_, _, cx| {
+                                        let val = s_keep.clone();
+                                        settings::update(cx, move |s| s.windows_theme_path = val);
+                                        settings::apply_windows_theme_async(p_keep.clone(), true);
+                                        Ok(())
+                                    }),
+                                    crate::prompt::Button::new("Use theme wallpaper", crate::prompt::Kind::Normal, move |_, _, cx| {
+                                        let val = s_use.clone();
+                                        settings::update(cx, move |s| s.windows_theme_path = val);
+                                        settings::apply_windows_theme_async(p_use.clone(), false);
+                                        Ok(())
+                                    }),
+                                    crate::prompt::Button::cancel(),
+                                ],
+                                window,
+                                cx,
+                            );
+                        }
+                        settings::WindowsThemeWallpaper::Keep => {
+                            settings::update(cx, move |s| s.windows_theme_path = p_str);
+                            settings::apply_windows_theme_async(p_apply, true);
+                        }
+                        settings::WindowsThemeWallpaper::Apply => {
+                            settings::update(cx, move |s| s.windows_theme_path = p_str);
+                            settings::apply_windows_theme_async(p_apply, false);
+                        }
+                    }
+                }
+            })
+    };
+    let presets_row = h_flex()
+        .flex_wrap()
+        .gap_2()
+        .items_center()
+        .justify_end()
+        .child(preset_chip("win-preset-oled", "OLED Black", ThemePref::Black, "#FF6A1A", None))
+        .child(preset_chip("win-preset-dark", "Dark Slate", ThemePref::Dark, "#0078D4", None))
+        .child(preset_chip("win-preset-light", "Light", ThemePref::Light, "#005FB8", None))
+        .child(preset_chip("win-preset-everforest", "Everforest", ThemePref::Dark, "#A7C080", Some("everforest")))
+        .child(preset_chip("win-preset-crystal", "Crystal Glass", ThemePref::Dark, "#4CC2FF", Some("crystal glass dark")));
+    let ext_glass_dropdown = dropdown(
+        "ext-glass-mode",
+        p,
+        s.external_glass_mode,
+        vec![
+            (rf_win::ext_glass::ExtGlassMode::Off, "Off".into()),
+            (rf_win::ext_glass::ExtGlassMode::Blur, "Blur (Smooth)".into()),
+            (rf_win::ext_glass::ExtGlassMode::Acrylic, "Acrylic (Frosted)".into()),
+        ],
+        |s, v| s.external_glass_mode = v,
+    );
+    let opacity_row = h_flex().flex_wrap().gap_2().items_center().justify_end().children(
+        [(204u8, "80%"), (217, "85%"), (225, "88%"), (235, "92%"), (255, "100%")].into_iter().map(|(val, label)| {
+            let on = s.external_glass_opacity == val;
+            div()
+                .id(("ext-glass-op", val as usize))
+                .h(px(28.))
+                .px_3()
+                .flex()
+                .items_center()
+                .rounded(theme::RADIUS_SM)
+                .border_1()
+                .border_color(if on { p.accent } else { p.border })
+                .bg(p.hover)
+                .text_sm()
+                .cursor_pointer()
+                .hover(|d| d.bg(p.pressed))
+                .child(label)
+                .on_click(move |_, _, cx| settings::update(cx, move |s| s.external_glass_opacity = val))
+        }),
+    );
+    let mut box_el = shell(p)
+        .child(card_body(
+            p,
+            L::Palette,
+            "Sync theme & accent to Windows".into(),
+            Some("Applies RustyFiles's dark/light mode and accent colour to Windows, titlebars, Notepad, Settings, and classic apps.".into()),
+            Some(sw("sync-win-theme", p, s.sync_windows_theme, |s, v| {
+                s.sync_windows_theme = v;
+                settings::sync_windows_appearance(s);
+            })),
+        ))
+        .child(sub(
+            p,
+            "Quick Windows theme presets",
+            Some("One-click system presets that sync dark/light mode, accent, titlebars, classic Win32 colours, and matching .theme."),
+            presets_row.into_any_element(),
+        ))
+        .child(sub(
+            p,
+            "Color window titlebars & borders",
+            Some("Applies the accent colour to active window titlebars and borders across Windows."),
+            sw("sync-win-titlebars", p, s.sync_windows_titlebars, |s, v| {
+                s.sync_windows_titlebars = v;
+                settings::sync_windows_appearance(s);
+            }),
+        ))
+        .child(sub(
+            p,
+            "System-wide window glass (other apps)",
+            Some("Applies DWM Blur or Acrylic translucency to external Windows apps (Settings, Notepad, etc.) without DLL injection."),
+            ext_glass_dropdown,
+        ))
+        .when(s.external_glass_mode != rf_win::ext_glass::ExtGlassMode::Off, |d| {
+            d.child(sub(
+                p,
+                "External window opacity",
+                Some("Controls translucency of other apps when system-wide glass is active (88% keeps text crisp)."),
+                opacity_row.into_any_element(),
+            ))
+        })
+        .child(sub(
+            p,
+            "Windows visual style (.theme)",
+            Some("Applies an installed Windows .theme / .msstyles across classic Win32 apps and system chrome."),
+            theme_picker,
+        ))
+        .child(sub(
+            p,
+            "Theme wallpaper behaviour",
+            Some("Whether switching a Windows .theme asks, keeps your wallpaper, or uses the theme's wallpaper."),
+            wp_dropdown,
+        ));
+    if has_backup {
+        box_el = box_el.child(sub(
+            p,
+            "Restore previous Windows theme",
+            Some("Reverts Windows theme, dark/light mode, and accent colour to the snapshot saved before syncing."),
+            div()
+                .id("win-theme-restore")
+                .h(px(28.))
+                .px_3()
+                .flex()
+                .items_center()
+                .rounded(theme::RADIUS_SM)
+                .border_1()
+                .border_color(p.border)
+                .bg(p.hover)
+                .text_sm()
+                .cursor_pointer()
+                .hover(|d| d.bg(p.pressed))
+                .child("Restore")
+                .on_click(|_, _, _| settings::restore_windows_theme_async())
+                .into_any_element(),
+        ));
+    }
+    box_el.into_any_element()
+}
+
 fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     let mut v: Vec<(AppearanceGroup, AnyElement)> = vec![
         (AppearanceGroup::Theme, card(
@@ -1974,7 +2238,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 p,
                 s.theme,
                 vec![(ThemePref::System, t!("Sistem ayarını kullan").into()), (ThemePref::Light, crate::i18n::tx("Açık", "Light").into()), (ThemePref::Dark, t!("Koyu").into()), (ThemePref::Black, t!("Siyah (OLED)").into())],
-                |s, v| s.theme = v,
+                |s, v| { s.theme = v; settings::sync_windows_appearance(s); },
             ),
         )),
         (AppearanceGroup::Theme, card(
@@ -2017,6 +2281,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             ),
         )),
         (AppearanceGroup::Theme, accent_card(p, s)),
+        (AppearanceGroup::Theme, windows_theme_card(p, s)),
         (AppearanceGroup::Tabs, card(
             p,
             L::AppWindow,

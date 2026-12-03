@@ -28,6 +28,19 @@ pub const COLOR_KEYS: &[&str] = &[
 
 const ICON_EXTS: &[&str] = &["png", "svg", "ico"];
 
+/// Optional `[windows]` section in `theme.toml` for syncing Windows system colours/mode.
+#[derive(Clone, Debug, Default)]
+pub struct WindowsThemeSpec {
+    pub theme: Option<String>,
+    pub dark: Option<bool>,
+    pub accent: Option<String>,
+    pub titlebars: Option<bool>,
+    pub window_bg: Option<u32>,
+    pub window_text: Option<u32>,
+    pub highlight: Option<u32>,
+    pub highlight_text: Option<u32>,
+}
+
 #[derive(Default, Debug)]
 pub struct Theme {
     pub name: String,
@@ -35,6 +48,7 @@ pub struct Theme {
     light: Vec<(String, Hsla)>,
     /// "folder", "file" or an extension (lower case) -> its picture.
     icons: HashMap<String, PathBuf>,
+    windows: Option<WindowsThemeSpec>,
 }
 
 static CURRENT: RwLock<Option<Arc<Theme>>> = RwLock::new(None);
@@ -77,6 +91,10 @@ fn current() -> Option<Arc<Theme>> {
     CURRENT.read().ok()?.clone()
 }
 
+pub fn current_windows_spec() -> Option<WindowsThemeSpec> {
+    current().and_then(|t| t.windows.clone())
+}
+
 /// Reads a theme folder. Colours that cannot be read are left out and logged.
 pub fn load(folder: &Path, name: &str) -> Theme {
     let mut t = Theme { name: name.to_string(), ..Default::default() };
@@ -85,6 +103,7 @@ pub fn load(folder: &Path, name: &str) -> Theme {
             Ok((dark, light)) => (t.dark, t.light) = (dark, light),
             Err(e) => log::warn!("theme {name}: theme.toml: {e}"),
         }
+        t.windows = parse_windows_spec(&text);
     }
     for e in std::fs::read_dir(folder.join("icons")).into_iter().flatten().flatten() {
         let p = e.path();
@@ -103,6 +122,22 @@ pub fn load(folder: &Path, name: &str) -> Theme {
 
 fn rank(ext: &str) -> usize {
     ICON_EXTS.iter().position(|e| *e == ext).map_or(usize::MAX, |i| [1, 0, 2][i])
+}
+
+fn parse_windows_spec(text: &str) -> Option<WindowsThemeSpec> {
+    let table: toml::Table = text.parse().ok()?;
+    let toml::Value::Table(w) = table.get("windows")? else { return None };
+    let rgb = |k: &str| w.get(k).and_then(|v| v.as_str()).and_then(rf_win::accent::parse_hex);
+    Some(WindowsThemeSpec {
+        theme: w.get("theme").and_then(|v| v.as_str()).map(|s| s.to_string()),
+        dark: w.get("dark").and_then(|v| v.as_bool()),
+        accent: w.get("accent").and_then(|v| v.as_str()).map(|s| s.to_string()),
+        titlebars: w.get("titlebars").and_then(|v| v.as_bool()),
+        window_bg: rgb("window_bg"),
+        window_text: rgb("window_text"),
+        highlight: rgb("highlight"),
+        highlight_text: rgb("highlight_text"),
+    })
 }
 
 /// `[dark]` and `[light]` of a `theme.toml`. Pure.

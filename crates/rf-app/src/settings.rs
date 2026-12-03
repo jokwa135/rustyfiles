@@ -662,6 +662,23 @@ fn is_default_preview_height(h: &f32) -> bool {
     *h == rf_core::previewpane::BOTTOM_DEFAULT_H
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WindowsThemeWallpaper {
+    #[default]
+    Ask,
+    Keep,
+    Apply,
+}
+
+fn default_true_sys() -> bool {
+    true
+}
+
+fn default_ext_glass_opacity() -> u8 {
+    225
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -1027,6 +1044,20 @@ pub struct Settings {
     pub catch_explorer_windows: bool,
     /// A theme folder's name in `<settings folder>\themes` (colours and icons, issues 93 and 94); empty: none.
     pub theme_folder: String,
+    #[serde(default)]
+    pub sync_windows_theme: bool,
+    #[serde(default = "default_true_sys")]
+    pub sync_windows_titlebars: bool,
+    #[serde(default)]
+    pub windows_theme_wallpaper: WindowsThemeWallpaper,
+    #[serde(default)]
+    pub windows_theme_path: String,
+    #[serde(default)]
+    pub external_glass_mode: rf_win::ext_glass::ExtGlassMode,
+    #[serde(default = "default_ext_glass_opacity")]
+    pub external_glass_opacity: u8,
+    #[serde(default)]
+    pub external_glass_exclude: Vec<String>,
     /// The terminal button on each folder's tab. Issue 119: it was in the way of clicks on narrow tabs.
     pub tab_terminal_button: bool,
     /// Typing in a folder's list filters it by name (the filter bar opens with the letters); off: typing selects the item whose
@@ -1530,6 +1561,13 @@ impl Default for Settings {
             tab_shows_path: false,
             catch_explorer_windows: false,
             theme_folder: String::new(),
+            sync_windows_theme: false,
+            sync_windows_titlebars: true,
+            windows_theme_wallpaper: WindowsThemeWallpaper::Ask,
+            windows_theme_path: String::new(),
+            external_glass_mode: rf_win::ext_glass::ExtGlassMode::Off,
+            external_glass_opacity: 225,
+            external_glass_exclude: Vec::new(),
             tab_terminal_button: true,
             preview_details: true,
             type_to_filter: false,
@@ -2059,6 +2097,83 @@ impl Settings {
     pub fn parse_lenient_pub(text: &str) -> Result<Settings, toml::de::Error> {
         Self::parse_lenient(text)
     }
+}
+
+pub fn sys_theme_backup_path() -> Option<PathBuf> {
+    app_dir().map(|d| d.join("sys-theme-backup.json"))
+}
+
+/// Syncs RustyFiles's theme mode, accent, titlebars, and classic Win32 colours to Windows off the UI thread.
+pub fn sync_windows_appearance(s: &Settings) {
+    if !s.sync_windows_theme {
+        return;
+    }
+    let oled_black = s.theme == ThemePref::Black;
+    let dark = match s.theme {
+        ThemePref::Light => Some(false),
+        ThemePref::Dark | ThemePref::Black => Some(true),
+        ThemePref::System => None,
+    };
+    let accent = rf_win::accent::parse_hex(&s.accent_color);
+    let titlebars = s.sync_windows_titlebars;
+    let spec = crate::themes::current_windows_spec();
+    let backup = sys_theme_backup_path();
+    let _ = std::thread::Builder::new().name("rf-sys-theme".into()).spawn(move || {
+        if let Some(bp) = &backup {
+            let _ = rf_win::sys_theme::save_backup_if_missing(bp);
+        }
+        let target_dark = spec.as_ref().and_then(|w| w.dark).or(dark);
+        if let Some(d) = target_dark {
+            let _ = rf_win::sys_theme::apply_dark_mode(d);
+        }
+        let target_accent = spec.as_ref().and_then(|w| w.accent.as_deref()).and_then(rf_win::accent::parse_hex).or(accent);
+        let target_titlebars = spec.as_ref().and_then(|w| w.titlebars).unwrap_or(titlebars);
+        if let Some(rgb) = target_accent {
+            let _ = rf_win::sys_theme::apply_accent(rgb, target_titlebars);
+        } else {
+            let _ = rf_win::sys_theme::apply_titlebar_prevalence(target_titlebars);
+        }
+        if let Some(d) = target_dark {
+            let hl = target_accent.unwrap_or_else(rf_win::accent::color);
+            let mut pal = rf_win::sys_theme::sys_colors_for_mode(d, oled_black, hl);
+            if let Some(w) = &spec {
+                if w.window_bg.is_some() { pal.window_bg = w.window_bg; }
+                if w.window_text.is_some() { pal.window_text = w.window_text; }
+                if w.highlight.is_some() { pal.highlight = w.highlight; }
+                if w.highlight_text.is_some() { pal.highlight_text = w.highlight_text; }
+            }
+            let _ = rf_win::sys_theme::apply_sys_color_palette(&pal);
+        } else if let Some(w) = &spec {
+            let _ = rf_win::sys_theme::apply_sys_colors(w.window_bg, w.window_text, w.highlight, w.highlight_text);
+        }
+    });
+}
+
+/// Applies a Windows `.theme` file off the UI thread, saving a one-time backup first.
+pub fn apply_windows_theme_async(path: PathBuf, keep_wallpaper: bool) {
+    let backup = sys_theme_backup_path();
+    let scratch = app_dir().unwrap_or_else(std::env::temp_dir);
+    let _ = std::thread::Builder::new().name("rf-apply-wintheme".into()).spawn(move || {
+        if let Some(bp) = &backup {
+            let _ = rf_win::sys_theme::save_backup_if_missing(bp);
+        }
+        if let Err(e) = rf_win::sys_theme::apply_windows_theme(&path, keep_wallpaper, &scratch) {
+            log::warn!("windows theme apply failed: {e:#}");
+        }
+    });
+}
+
+/// Restores the saved Windows theme backup off the UI thread.
+pub fn restore_windows_theme_async() {
+    let Some(bp) = sys_theme_backup_path() else { return };
+    let _ = std::thread::Builder::new().name("rf-restore-wintheme".into()).spawn(move || {
+        if let Err(e) = rf_win::sys_theme::restore_backup(&bp) {
+            log::warn!("windows theme restore failed: {e:#}");
+        }
+    });
+}
+
+impl Settings {
 
     pub(crate) fn apply_side_effects(&self) {
         rf_win::dock::layout::set_radius(self.dock_corner_radius as f32);
@@ -2076,6 +2191,14 @@ impl Settings {
         crate::background::sync_explorer_catch(self.catch_explorer_windows);
         crate::themes::set(&self.theme_folder);
         crate::quick_search::sync(self);
+        let is_dark = matches!(self.theme, ThemePref::Dark | ThemePref::Black);
+        let tint_abgr = if is_dark { 0x99_18_18_18 } else { 0x99_F0_F0_F0 };
+        rf_win::ext_glass::set_config(rf_win::ext_glass::ExtGlassConfig {
+            mode: self.external_glass_mode,
+            opacity: self.external_glass_opacity.clamp(120, 255),
+            tint_abgr,
+            exclude_exes: self.external_glass_exclude.clone(),
+        });
         // (the system's own short date and time for the "System" style and older dates, issue 59; set once)
         rf_core::format::set_system_format(rf_win::datefmt::short_date_time);
         rf_core::format::set_system_date(rf_win::datefmt::short_date);
