@@ -103,9 +103,14 @@ impl IslandGlass {
             return;
         }
         self.plain = plain;
-        if self.attached {
-            rf_win::glass::set_options(self.hwnd, self.engine_options());
-        }
+        self.sync_attachment();
+        log::info!(
+            "dock glass: set_plain hwnd={:#x} plain={} attached={} fallback={}",
+            self.hwnd,
+            self.plain,
+            self.attached,
+            self.fallback()
+        );
     }
 
     pub fn set_opacity_zero(&mut self, zero: bool) {
@@ -113,13 +118,27 @@ impl IslandGlass {
             return;
         }
         self.opacity_zero = zero;
-        if self.attached {
-            rf_win::glass::set_options(self.hwnd, self.engine_options());
-        }
+        self.sync_attachment();
     }
 
     pub fn plain(&self) -> bool {
         self.plain
+    }
+
+    pub fn opacity_zero(&self) -> bool {
+        self.opacity_zero
+    }
+
+    fn sync_attachment(&mut self) {
+        if self.plain || self.opacity_zero {
+            self.release();
+            self.machine = Machine::default();
+        } else if !self.attached && self.hwnd != 0 {
+            self.machine = Machine::default();
+            self.attach(now_ms());
+        } else if self.attached {
+            rf_win::glass::set_options(self.hwnd, self.engine_options());
+        }
     }
 
     /// The window handle (0 before [`IslandGlass::start`]).
@@ -159,7 +178,7 @@ impl IslandGlass {
     }
 
     pub fn settled(&self) -> bool {
-        self.machine.settled()
+        self.plain || self.opacity_zero || self.machine.settled()
     }
 
     /// The colours the island paints with at `now_ms`: the system's while the glass is not running, otherwise those that suit what
@@ -194,6 +213,13 @@ impl IslandGlass {
         if self.hidden {
             return false;
         }
+        if self.plain || self.opacity_zero {
+            let changed = self.tone.feed(None, now_ms);
+            if changed {
+                self.send_tint();
+            }
+            return changed;
+        }
         // a glass that is not running measures nothing: the system's theme decides, as for the fallback fill
         let luma = if self.attached && !self.machine.fallback() { rf_win::glass::backdrop_luma(self.hwnd) } else { None };
         let changed = self.tone.feed(luma, now_ms);
@@ -222,6 +248,11 @@ impl IslandGlass {
     }
 
     fn attach(&mut self, now_ms: u64) {
+        if self.plain || self.opacity_zero {
+            self.release();
+            self.machine = Machine::default();
+            return;
+        }
         // HyperGlass draws itself via DirectComposition + Desktop Duplication on Windows 10 rather than Windows 11's
         // `DWMWA_SYSTEMBACKDROP_TYPE` (`settings::materials_available`), so gate it on `glass_available` instead.
         // Users who prefer a solid dock still have Settings > Dock > "Solid background" (`look::plain`), and any
@@ -244,6 +275,14 @@ impl IslandGlass {
             self.release();
             self.machine.attach_failed(now_ms);
         }
+        log::info!(
+            "dock glass: attach hwnd={:#x} plain={} opacity_zero={} shape={:?} ok={}",
+            self.hwnd,
+            self.plain,
+            self.opacity_zero,
+            self.shape,
+            self.attached
+        );
     }
 
     /// The theme or the monitor's scale changed: the engine is told only what is new. The theme decides the tint only while the
@@ -269,6 +308,9 @@ impl IslandGlass {
 
     /// One look at the engine. True when the island's picture has to change (its fill appeared or went).
     pub fn tick(&mut self, now_ms: u64) -> bool {
+        if self.plain || self.opacity_zero {
+            return false;
+        }
         let before = self.machine.fallback();
         let engine = if self.attached { rf_win::glass::state(self.hwnd) } else { GlassState::Off };
         // a window we never managed to attach is "off" for the machine, but that is a failure it already knows
@@ -423,5 +465,28 @@ mod tests {
         assert!(!g.tick(10), "nothing changes");
         g.release();
         g.release();
+    }
+
+    #[test]
+    fn plain_or_zero_opacity_never_attaches_and_releases_when_enabled() {
+        let mut g = IslandGlass::new();
+        g.plain = true;
+        g.start(1234, true, 1.0, 0);
+        assert!(!g.attached);
+        assert!(g.settled());
+        assert!(!g.tick(10));
+
+        g.attached = true;
+        g.plain = false;
+        g.set_plain(true);
+        assert!(!g.attached);
+        assert!(g.plain());
+
+        g.set_opacity_zero(true);
+        assert!(g.opacity_zero());
+        assert!(g.settled());
+        assert!(!g.tick(20));
+        g.set_opacity_zero(false);
+        assert!(!g.opacity_zero());
     }
 }

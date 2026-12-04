@@ -703,8 +703,8 @@ pub fn frame_palette(glass: &RefCell<IslandGlass>, window: &mut Window) -> (Pale
     let now = backdrop::now_ms();
     let (pal, settled, fallback) = {
         let g = glass.borrow();
-        // (a solid island paints its own fill like one whose glass is not running)
-        (g.palette(now), g.tone_settled(now), g.fallback() || g.plain())
+        // (a solid island paints its own fill like one whose glass is not running; 0% opacity stays completely clear)
+        (g.palette(now), g.tone_settled(now), !g.opacity_zero() && (g.fallback() || g.plain()))
     };
     if !settled {
         window.request_animation_frame();
@@ -1541,34 +1541,67 @@ fn autohide_step(cx: &mut App) -> bool {
     true
 }
 
-/// The "solid background" switch changed (issue 113): every island's glass goes away or comes back, and the islands paint again.
+fn wake_glass_poll(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        for _ in 0..40 {
+            cx.background_executor().timer(Duration::from_millis(30)).await;
+            let keep_going = cx.update(|cx| {
+                let Some(host) = cx.try_global::<Host>() else { return false };
+                let now = host.now_ms();
+                let mut changed = false;
+                let mut all_settled = true;
+                for p in host.docks.iter().flat_map(|d| &d.placed) {
+                    let mut g = p.glass.borrow_mut();
+                    changed |= g.tick(now);
+                    all_settled &= g.settled();
+                }
+                if changed {
+                    crate::shell::cover::refresh_dock_windows(cx);
+                }
+                !all_settled
+            });
+            if !keep_going {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+/// The "Dock glass" switch changed (issue 113): every island's glass goes away or comes back, and the islands paint again.
+/// Updates each `IslandGlass` synchronously BEFORE refreshing windows so `frame_palette` never paints the stale opposite state.
 fn apply_opaque(cx: &mut App) {
     let Some(host) = cx.try_global::<Host>() else { return };
     let on = host.prefs.opaque;
+    let op = host.prefs.opacity;
+    log::info!("dock: apply_opaque plain={} opacity={}", on, op);
     super::look::set_plain(on);
     let glasses: Vec<Rc<RefCell<IslandGlass>>> = host.docks.iter().flat_map(|d| d.placed.iter().map(|p| p.glass.clone())).collect();
-    on_message_loop(cx, move || {
-        for g in glasses {
-            g.borrow_mut().set_plain(on);
-        }
-    });
-    cx.refresh_windows();
+    for g in glasses {
+        g.borrow_mut().set_plain(on);
+    }
+    crate::shell::cover::refresh_dock_windows(cx);
+    if !on {
+        wake_glass_poll(cx);
+    }
 }
 
 fn apply_opacity(cx: &mut App) {
     let op = cx.try_global::<Host>().map_or(50, |h| h.prefs.opacity);
+    log::info!("dock: apply_opacity opacity={} plain={}", op, super::look::plain());
     super::look::set_opacity(op);
     rf_win::glass::set_tint_opacity_override(Some(f32::from(op) / 100.0));
     let glasses: Vec<Rc<RefCell<IslandGlass>>> = cx
         .try_global::<Host>()
         .map(|h| h.docks.iter().flat_map(|d| d.placed.iter().map(|p| p.glass.clone())).collect())
         .unwrap_or_default();
-    on_message_loop(cx, move || {
-        for g in glasses {
-            g.borrow_mut().set_opacity_zero(op == 0);
-        }
-    });
-    cx.refresh_windows();
+    for g in glasses {
+        g.borrow_mut().set_opacity_zero(op == 0);
+    }
+    crate::shell::cover::refresh_dock_windows(cx);
+    if op > 0 && !super::look::plain() {
+        wake_glass_poll(cx);
+    }
 }
 
 fn hidden_for_fullscreen(told: bool, peek_until: Option<Instant>, now: Instant) -> bool {
@@ -1972,6 +2005,16 @@ fn open_island<V: Render + 'static>(
 /// The dock process's start (called once, with the settings loaded, after the application is running).
 pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     let prefs = Prefs::of(cx.global::<Settings>());
+    {
+        let s = cx.global::<Settings>();
+        log::info!(
+            "dock: start dock_opaque={} dock_performance={} plain={} opacity={}",
+            s.dock_opaque,
+            s.dock_performance,
+            prefs.opaque,
+            prefs.opacity
+        );
+    }
     // (before the islands are made: each glass takes the switch when it is made)
     super::look::set_plain(prefs.opaque);
     super::look::set_opacity(prefs.opacity);

@@ -63,8 +63,9 @@ use super::geom::Rc;
 use super::gpu::{self, Geometry, Gpu, LensList, Look, Region, Renderer, glass_pass, region_pad, reuse};
 use super::lens::LensSet;
 use super::rest::{self, Care};
-use super::watch;
 use super::retry::SessionRetry;
+use super::reveal::AffinityReveal;
+use super::watch;
 use super::wgc::{self, Access, Exclusion, Power};
 use super::{CaptureMode, Cmd, GlassOptions, GlassState, Shadow, set_mode};
 
@@ -801,10 +802,15 @@ unsafe fn draw(gfx: &Gfx, mon: &Monitor, others: &[&Monitor], w: &mut Win) -> Re
     if let Some(op) = super::tint_opacity_override() {
         let t = op.clamp(0.0, 1.0);
         if w.dark {
-            look.tint[3] = t * 0.72;
-            look.lum = 0.96 - t * 0.44;
+            let (alpha, lum) = if t <= 0.5 {
+                (t * 0.20, 1.0 - t * 0.40)
+            } else {
+                (0.10 + (t - 0.5) * 0.90, 0.80 - (t - 0.5) * 0.50)
+            };
+            look.tint[3] = alpha;
+            look.lum = lum;
         } else {
-            look.tint[3] = t * 0.85;
+            look.tint[3] = if t <= 0.5 { t * 1.40 } else { 0.70 + (t - 0.5) * 0.44 };
             look.lum = 1.0;
         }
     }
@@ -1006,6 +1012,13 @@ struct Engine {
     /// Set while Desktop Duplication is in use because a session could not be had (not because the system said no): the engine tries a
     /// session again on this schedule (`retry.rs`) and goes back to sessions, and so back to visible windows, when one opens.
     session_retry: Option<SessionRetry>,
+    /// Cross-process freeze-and-reveal state active while `mode == CaptureMode::Affinity`.
+    reveal: Option<AffinityReveal>,
+    /// True while capture exclusion is paused for an active external snipping tool.
+    external_revealed: bool,
+    external_reveal_until: Option<Instant>,
+    last_ext_fg: isize,
+    last_ext_check: Instant,
 }
 
 /// The multithreaded WinRT apartment of the engine thread: entered before any WinRT object is touched, left when the thread ends (also
@@ -1081,6 +1094,11 @@ impl Engine {
             session_worked: false,
             throttle: None,
             session_retry: None,
+            reveal: None,
+            external_revealed: false,
+            external_reveal_until: None,
+            last_ext_fg: 0,
+            last_ext_check: Instant::now(),
         }
     }
 
@@ -1097,7 +1115,7 @@ impl Engine {
                 watch::start();
                 self.cover_due = true;
                 self.excl.attach(hwnd);
-                if self.mode == CaptureMode::Affinity {
+                if self.mode == CaptureMode::Affinity && !self.external_revealed {
                     // The caller set the flag already; set again here because a Detach of an earlier attach of the same window may have
                     // been handled since (it lifts the flag) and this command comes after it in the queue.
                     let _ = super::set_affinity(hwnd, true);
@@ -1149,6 +1167,7 @@ impl Engine {
             Cmd::CareChanged => {}
             // (the scan's own clock is set back: the next turn, which comes at once, looks)
             Cmd::ScanNow => self.scan_now = true,
+            Cmd::RevealWake => {}
         }
     }
 
@@ -1375,6 +1394,14 @@ impl Engine {
         if self.wins.is_empty() {
             return true;
         }
+        if self.mode == CaptureMode::Affinity && self.reveal.as_ref().is_some_and(AffinityReveal::is_requested) {
+            self.hold_for_reveal();
+            return true;
+        }
+        self.sync_external_reveal(Instant::now());
+        if self.external_revealed {
+            return self.wait_command(Duration::from_millis(100));
+        }
         // The look after the wait of the last turn is still good when every window is visible and measured; only windows that are not
         // yet known or are hidden (they may have come back) need a look now.
         let mut lap = Lap::start(self.stats_on);
@@ -1389,6 +1416,14 @@ impl Engine {
         lap.mark(&mut self.turns, 1);
         let waited = self.pump();
         lap.mark(&mut self.turns, 2);
+        if self.mode == CaptureMode::Affinity && self.reveal.as_ref().is_some_and(AffinityReveal::is_requested) {
+            self.hold_for_reveal();
+            return true;
+        }
+        self.sync_external_reveal(Instant::now());
+        if self.external_revealed {
+            return self.wait_command(Duration::from_millis(100));
+        }
         // The window may have moved while we waited for the frame. A covered window that moved is in view (its owner moved it) and so
         // active now, while its monitor's capture may still be parked: it is resumed before anything is drawn from it, and the turn does
         // not wait (the new frame is asked for by the resume).
@@ -1554,6 +1589,11 @@ impl Engine {
         self.session_worked = true;
         self.reopen = Reopen::default();
         self.session_retry = None;
+        self.reveal = None;
+        self.external_revealed = false;
+        self.external_reveal_until = None;
+        self.last_ext_fg = 0;
+        super::set_external_revealed(false);
         self.mode = CaptureMode::Session;
         set_mode(CaptureMode::Session);
         self.excl.set_extras(super::extras_snapshot());
@@ -1662,6 +1702,102 @@ impl Engine {
         }
         for h in super::extras_snapshot() {
             let _ = super::set_affinity(h, true);
+        }
+        if self.reveal.is_none() {
+            self.reveal = AffinityReveal::start();
+        }
+    }
+
+    /// Freezes glass drawing on the last presented frame and lifts `WDA_EXCLUDEFROMCAPTURE` while a snip captures the screen.
+    fn hold_for_reveal(&mut self) {
+        if self.mode != CaptureMode::Affinity {
+            return;
+        }
+        let manage_affinity = !self.external_revealed;
+        if manage_affinity {
+            let wins: Vec<isize> = self.wins.keys().copied().collect();
+            let extras = super::extras_snapshot();
+            for h in wins.iter().copied().chain(extras.iter().copied()) {
+                let _ = super::set_affinity(h, false);
+            }
+        }
+        if let Some(r) = &self.reveal {
+            r.set_acknowledged(true);
+        }
+        let started = Instant::now();
+        while self.reveal.as_ref().is_some_and(AffinityReveal::is_requested) {
+            if started.elapsed() >= Duration::from_millis(1500) {
+                log::warn!("glass: reveal request timed out; restoring capture exclusion");
+                if let Some(r) = &self.reveal {
+                    r.force_clear_request();
+                }
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if let Some(r) = &self.reveal {
+            r.set_acknowledged(false);
+        }
+        if manage_affinity {
+            let wins_after: Vec<isize> = self.wins.keys().copied().collect();
+            let extras_after = super::extras_snapshot();
+            for h in wins_after.into_iter().chain(extras_after) {
+                let _ = super::set_affinity(h, true);
+            }
+            unsafe {
+                let _ = DwmFlush();
+                let _ = DwmFlush();
+            }
+            for m in self.mons.values_mut() {
+                m.resume();
+            }
+        }
+        if let Some(r) = &self.reveal {
+            r.notify_resumed();
+        }
+    }
+
+    /// Temporarily pauses glass drawing and lifts `WDA_EXCLUDEFROMCAPTURE` while Windows Snipping Tool or another recognized capture tool
+    /// is actively taking or focusing a snip.
+    fn sync_external_reveal(&mut self, now: Instant) {
+        if self.mode != CaptureMode::Affinity {
+            return;
+        }
+        let fg = cover::foreground();
+        if fg == self.last_ext_fg && !self.external_revealed && now.saturating_duration_since(self.last_ext_check) < COVER_EVERY {
+            return;
+        }
+        self.last_ext_fg = fg;
+        self.last_ext_check = now;
+        let active = super::reveal::is_external_snip_active();
+        let (next, next_until) =
+            super::reveal::external_reveal_step(self.external_revealed, self.external_reveal_until, active, now, super::reveal::EXTERNAL_REVEAL_HOLD);
+        let was = self.external_revealed;
+        self.external_revealed = next;
+        self.external_reveal_until = next_until;
+        if !was && next {
+            super::set_external_revealed(true);
+            let wins: Vec<isize> = self.wins.keys().copied().collect();
+            let extras = super::extras_snapshot();
+            for h in wins.into_iter().chain(extras) {
+                let _ = super::set_affinity(h, false);
+            }
+            log::info!("glass: paused capture exclusion while external snipping tool is active");
+        } else if was && !next {
+            super::set_external_revealed(false);
+            let wins: Vec<isize> = self.wins.keys().copied().collect();
+            let extras = super::extras_snapshot();
+            for h in wins.into_iter().chain(extras) {
+                let _ = super::set_affinity(h, true);
+            }
+            unsafe {
+                let _ = DwmFlush();
+                let _ = DwmFlush();
+            }
+            for m in self.mons.values_mut() {
+                m.resume();
+            }
+            log::info!("glass: restored capture exclusion after external snipping tool");
         }
     }
 
@@ -1997,6 +2133,11 @@ impl Engine {
         self.reopen = Reopen::default();
         self.session_worked = false;
         self.session_retry = None;
+        self.reveal = None;
+        self.external_revealed = false;
+        self.external_reveal_until = None;
+        self.last_ext_fg = 0;
+        super::set_external_revealed(false);
         self.gfx = None;
         self.access_job = None;
         self.mode = CaptureMode::Off;
