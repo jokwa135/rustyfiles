@@ -54,24 +54,7 @@ impl Preview {
         let bar_h = if playable { 36. + 8. } else { 0. };
         let (vw, vh) = (inner.visual_w, (inner.visual_h - bar_h).max(40.));
         let visual: AnyElement = if video_on {
-            let me = cx.entity().downgrade();
-            let hp = path.clone();
-            div()
-                .w(px(vw))
-                .h(px(vh))
-                .flex_shrink_0()
-                .rounded(theme::RADIUS)
-                .bg(gpui_kit::black())
-                .child(
-                    canvas(
-                        move |bounds, window, cx| {
-                            let _ = me.update(cx, |pv, _| pv.place_video(hp.clone(), bounds, window));
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .size_full(),
-                )
-                .into_any_element()
+            self.render_video_visual(path.clone(), VideoBox::Fixed(vw, vh), true, cx)
         } else if handler {
             let me = cx.entity().downgrade();
             let hp = real.unwrap_or_else(|| path.clone());
