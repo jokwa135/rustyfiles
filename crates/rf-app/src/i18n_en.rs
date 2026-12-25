@@ -4322,6 +4322,9 @@ pub const EN: &[(&str, &str)] = &[
     // Auto-jump to active rustyfiles folder when Open / Save dialog opens (issue 5544)
     ("Aç / Kaydet penceresi açık rustyfiles klasöründe başlasın", "Start Open / Save dialogs in the active rustyfiles folder"),
     ("Açıkken, çağıran program kendi klasörünü belirtmediyse pencere son etkin rustyfiles sekmesinin klasöründe açılır. Kaydet pencerelerindeki dosya adı korunur.", "When on, dialogs open in the last active rustyfiles tab's folder unless the calling app explicitly chose a folder. Pre-filled file names in Save dialogs are preserved."),
+    // Colored weather icons and temperature in the Dock left island (Settings > Dock > Start and search)
+    ("Renkli hava durumu", "Colored weather"),
+    ("Sol adadaki hava durumu simgesini (güneş, ay, yağmur, kar) ve sıcaklık yazısını duruma ve sıcaklığa göre renklendirir.", "Colorize the left island's weather icon (sun, moon, rain, snow) and temperature readout by condition and temperature."),
 ];
 
 
