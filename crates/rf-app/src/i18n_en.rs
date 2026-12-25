@@ -4322,6 +4322,9 @@ pub const EN: &[(&str, &str)] = &[
     // Auto-jump to active rustyfiles folder when Open / Save dialog opens (issue 5544)
     ("Aç / Kaydet penceresi açık rustyfiles klasöründe başlasın", "Start Open / Save dialogs in the active rustyfiles folder"),
     ("Açıkken, çağıran program kendi klasörünü belirtmediyse pencere son etkin rustyfiles sekmesinin klasöründe açılır. Kaydet pencerelerindeki dosya adı korunur.", "When on, dialogs open in the last active rustyfiles tab's folder unless the calling app explicitly chose a folder. Pre-filled file names in Save dialogs are preserved."),
+    // Custom left-island width (Settings > Dock > Start and search)
+    ("Sol ada genişliği", "Left island width"),
+    ("Sol adanın sağ kenarını sürükleyerek ayarlanan genişlik; kenara çift tıklamak ya da buradan sıfırlamak otomatik genişliğe döndürür.", "Width set by dragging the left island's edge; double-clicking the edge or resetting here returns to automatic width."),
 ];
 
 
